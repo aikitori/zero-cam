@@ -66,7 +66,7 @@ fi
 
 sudo tee /etc/systemd/system/switch-shutdown.service > /dev/null <<EOF
 [Unit]
-Description=Shutdown via toggle switch (GPIO27)
+Description=Shutdown via toggle switch (GPIO3)
 
 [Service]
 ExecStart=/usr/bin/python3 $HOME/switch_shutdown.py

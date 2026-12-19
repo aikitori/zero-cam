@@ -1,6 +1,6 @@
 # Pi Zero e-Paper Camera
 
-A Raspberry Pi Zero W takes a photo with the Camera Module 3 and shows it in landscape orientation on a 4" color e-Paper display. Photos are taken with a button, at a fixed interval, by a motion sensor or from a small web interface, which also lets you browse all photos. A toggle switch shuts the system down cleanly.
+A Raspberry Pi Zero W takes a photo with the Camera Module 3 and shows it in landscape orientation on a 4" color e-Paper display. Photos are taken with a button, at a fixed interval, by a motion sensor or from a small web interface, which also lets you browse all photos. Holding the button or an optional toggle switch shuts the Pi down cleanly.
 
 Inspired by [kaloyaan/reframe](https://github.com/kaloyaan/reframe). Since a Raspberry Pi Zero 2 is currently hard to get due to supply shortages, this version runs on the original Pi Zero W.
 
@@ -12,8 +12,9 @@ Inspired by [kaloyaan/reframe](https://github.com/kaloyaan/reframe). Since a Ras
 | Raspberry Pi Camera Module 3 (SC1223) | IMX708, 12 MP, autofocus |
 | Zero camera cable | 22-pin (Zero) to 15-pin (camera), **not** included with the camera |
 | Waveshare 4inch e-Paper HAT+ (E) | 600×400, E Ink Spectra 6, SPI, connected via 9-pin GH1.25 cable |
-| Toggle switch | for clean shutdown |
-| Push button (optional) | shutter |
+| Toggle switch (optional) | start and clean shutdown |
+| Push button (optional) | shutter; hold to shut down |
+| LED + 330 Ω resistor (optional) | lights up when the camera is ready |
 | PIR motion sensor (optional) | e.g. HC-SR501, 3.3 V output |
 
 ## Wiring
@@ -34,12 +35,14 @@ Go by the labels on the display board, not the cable colors.
 | BUSY | 18 | GPIO24 |
 | PWR | 12 | GPIO18 |
 
-### Toggle switch
+### Toggle switch (optional)
 
 | Switch | Pi pin (physical) |
 |---|---|
-| Contact 1 | 13 (GPIO27) |
-| Contact 2 | 14 (GND) |
+| Contact 1 | 5 (GPIO3) |
+| Contact 2 | 6 (GND) |
+
+"On" must close the contact, "off" open it. Flipping the switch on wakes a shut-down Pi (GPIO3 to GND is handled by the firmware). Flipping it off shuts the Pi down; a running display refresh is finished first. GPIO3 is the I2C clock pin, so leave I2C turned off.
 
 > ⚠️ Do **not** use GPIO17 / pin 11 – that is the display's RST.
 
@@ -51,6 +54,26 @@ Go by the labels on the display board, not the cable colors.
 | Contact 2 | 39 (GND) |
 
 No resistor needed (internal pull-up). Another pin can be set in `~/zero-cam.conf` (`button_gpio`).
+
+A short press takes a photo (on release). Holding the button for 5 seconds shuts the Pi down without taking one; the ready LED goes off as confirmation. Change the time with `button_hold_seconds`, `0` turns this off.
+
+### Battery module with a key pad (optional)
+
+Some USB-C charge/boost modules for a single LiPo cell have a key pad `K`. With the one tested here (marked V713), a push button between `K` and battery minus switches the 5 V output:
+
+- **On:** press briefly; the Pi starts as soon as it gets 5 V.
+- **Off:** shut the Pi down (hold the shutter button or use the web interface), wait until its green LED is off, then hold the `K` button for about a second.
+
+The module does not turn itself off when the Pi is halted. Holding `K` while the Pi is running cuts the power without a shutdown. Do not connect `K` directly to a GPIO, it may carry the battery voltage (up to 4.2 V).
+
+### Ready LED (optional)
+
+| LED | Pi pin (physical) |
+|---|---|
+| Anode (long leg), via 330 Ω resistor | 40 (GPIO21) |
+| Cathode (short leg) | 39 (GND, shared with the button) |
+
+The LED is on while a new photo would be shown on the display right away: no photo is being taken, no refresh is running or waiting and the minimum interval has passed. It is off during startup and shutdown. Another pin can be set in `~/zero-cam.conf` (`[led]` → `gpio`), an empty value turns it off.
 
 ### Motion sensor (optional)
 
@@ -104,9 +127,11 @@ The web interface has no login. Only use it in a trusted network.
 ### Photo triggers
 
 The service `zero-cam` (web interface + triggers) takes a photo when
-- the button is pressed (GPIO26),
+- the button is pressed briefly (GPIO26),
 - the motion sensor fires (if `motion_gpio` is set),
 - the interval has passed (if `interval_minutes` is set, e.g. `60`).
+
+The optional LED shows when the camera is ready for the next photo.
 
 ### Command line
 
@@ -154,7 +179,7 @@ python3 $(find ~/4inch_e-Paper_E -name epd_4in0e_test.py)
 | `camera_to_epaper.py` | Command line: take a photo / show a saved one / clear the display |
 | `zero_cam_server.py` | Web interface and photo triggers (systemd service `zero-cam`) |
 | `zero-cam.conf.example` | Settings template |
-| `switch_shutdown.py` | Shutdown via toggle switch (runs as a systemd service) |
+| `switch_shutdown.py` | Shutdown via toggle switch (runs as a systemd service); starting is done by the firmware |
 | `optimize_boot.sh` | Faster boot: turns off services the camera does not need, optional static IP |
 | `switch_to_networkd.sh` | Faster boot: Wi-Fi via systemd-networkd instead of NetworkManager |
 
@@ -167,7 +192,8 @@ python3 $(find ~/4inch_e-Paper_E -name epd_4in0e_test.py)
 - **Pink/green horizontal bands in the photos (Pi Zero W):** they are not in the raw sensor data but come from the lens shading correction (`rpi.alsc`) of the camera software; the calibration tables themselves are smooth. `zerocam.py` therefore takes photos with a copy of the tuning file without `rpi.alsc` (in `~/.cache/zero-cam/`, rebuilt when the system file changes). The edges get slightly darker, which is hardly visible on the display. Switch back with `[camera] lens_shading = on`.
 - **Dark photos in backlight, small field of view:** for a 1200×800 photo `rpicam-still` picks the 1536×864 sensor mode, which is a crop of the sensor center. With the sky in the picture, the auto exposure also keeps the sky and leaves the garden dark. The camera therefore uses the sensor HDR of the Camera Module 3 (`[camera] hdr = on`, full field of view at 2304×1296). Without HDR, `mode = 2304:1296` keeps the full field of view, and `ev` makes the photos brighter.
 - **Waveshare's `getbuffer()` dithers again.** It quantizes to its own pure palette, which would destroy an image dithered with other colors. `zerocam.py` therefore builds the panel buffer itself.
-- **Toggle switch:** The shutdown only triggers when the switch is flipped to "off". If the switch is already "off" at boot, flip it on and back off once.
+- **Toggle switch:** The shutdown only triggers when the switch is flipped to "off". If the switch is already "off" at boot (e.g. after plugging in the power), flip it on and back off once.
+- **Shutting down from the web interface:** while the toggle switch is "on", GPIO3 stays at GND and the Pi may start again right away. To keep it off, use the switch.
 - **Residual current after shutdown:** Even when shut down, the Pi still draws some current. To cut power completely, also disconnect the 5 V supply, but only once the green LED is off.
 
 ## Boot time
@@ -228,6 +254,7 @@ Wi-Fi name, password (stored only as a hash), static IP or DHCP, gateway and DNS
 
 - [x] Confirm landscape rotation on real hardware
 - [x] Photo trigger: button, interval, motion sensor
+- [x] Ready LED
 - [x] Image processing for the 6-color palette (contrast/saturation, dithering)
 - [x] Respect a minimum interval between refreshes (180 s, Waveshare recommendation)
 - [x] Optimize boot time (`optimize_boot.sh`)

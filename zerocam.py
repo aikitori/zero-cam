@@ -70,9 +70,15 @@ DEFAULTS = {
     "triggers": {
         # GPIO numbers (BCM), empty = off
         "button_gpio": "26",
+        # hold the button this long to shut down, 0 = off
+        "button_hold_seconds": "5",
         "motion_gpio": "",
         # minutes between automatic photos, 0 = off
         "interval_minutes": "0",
+    },
+    "led": {
+        # GPIO number (BCM) of the ready LED, empty = off
+        "gpio": "21",
     },
     "web": {
         "port": "8080",

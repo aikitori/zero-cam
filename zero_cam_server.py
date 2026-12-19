@@ -4,8 +4,9 @@ Web interface and photo triggers for the Pi Zero e-Paper camera.
 
 - Web page (port 8080): browse photos, take a photo, clear the display,
   send a saved photo to the display
-- Button (GPIO26 by default): take a photo
+- Button (GPIO26 by default): press to take a photo, hold to shut down
 - Optional: motion sensor (PIR) and automatic photos at a fixed interval
+- Ready LED (GPIO21 by default): on while a new photo would be shown right away
 
 Display refreshes are queued: a photo is taken right away, the display shows
 the newest request as soon as the minimum interval since the last refresh
@@ -19,7 +20,9 @@ light enough for the Pi Zero W.
 import html
 import io
 import re
+import signal
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -121,17 +124,40 @@ class DisplayQueue(threading.Thread):
                 self.current = None
 
 
-def setup_triggers(config, camera):
+class ShutterButton:
+    """Press = photo, taken on release; hold = shutdown without a photo."""
+
+    def __init__(self, pin, hold_seconds, on_press, on_hold):
+        from gpiozero import Button
+        self.on_press = on_press
+        self.on_hold = on_hold
+        self.held = False
+        self.button = Button(pin, pull_up=True, bounce_time=0.05,
+                             hold_time=hold_seconds or 1)
+        self.button.when_released = self._released
+        if hold_seconds > 0:
+            self.button.when_held = self._held
+
+    def _held(self):
+        self.held = True
+        self.on_hold()
+
+    def _released(self):
+        if not self.held:
+            self.on_press()
+        self.held = False
+
+
+def setup_triggers(config, camera, on_shutdown):
     """Button, motion sensor and interval timer, as configured."""
     triggers = config["triggers"]
     devices = []
     if triggers["button_gpio"].strip() or triggers["motion_gpio"].strip():
-        from gpiozero import Button, MotionSensor
+        from gpiozero import MotionSensor
         if triggers["button_gpio"].strip():
             pin = int(triggers["button_gpio"])
-            button = Button(pin, pull_up=True, bounce_time=0.05)
-            button.when_pressed = lambda: camera.take_async("Button")
-            devices.append(button)
+            devices.append(ShutterButton(pin, triggers.getfloat("button_hold_seconds"),
+                                         lambda: camera.take_async("Button"), on_shutdown))
             print(f"Button on GPIO{pin}")
         if triggers["motion_gpio"].strip():
             pin = int(triggers["motion_gpio"])
@@ -149,6 +175,47 @@ def setup_triggers(config, camera):
         threading.Thread(target=every, daemon=True).start()
         print(f"Automatic photo every {minutes:g} min")
     return devices  # keep references, otherwise the pins are released
+
+
+class ReadyLed(threading.Thread):
+    """LED that is on while a new photo would be shown right away: the camera is
+    idle, no display refresh is running or waiting and the minimum interval
+    since the last refresh has passed. Off during startup and shutdown."""
+
+    def __init__(self, pin, camera, queue):
+        super().__init__(daemon=True)
+        from gpiozero import LED
+        self.led = LED(pin)
+        self.camera = camera
+        self.queue = queue
+        self.stopped = False
+        self.lock = threading.Lock()  # so run() cannot switch it on again after stop()
+
+    def ready(self):
+        return not (self.stopped or self.camera.busy()
+                    or self.queue.current is not None or self.queue.pending is not None
+                    or self.queue.display.wait_seconds() > 0)
+
+    def run(self):
+        while not self.stopped:
+            with self.lock:
+                self.led.value = self.ready()
+            time.sleep(0.5)
+
+    def stop(self):
+        self.stopped = True
+        with self.lock:
+            self.led.off()
+
+
+def setup_led(config, camera, queue):
+    gpio = config["led"]["gpio"].strip()
+    if not gpio:
+        return None
+    led = ReadyLed(int(gpio), camera, queue)
+    led.start()
+    print(f"Ready LED on GPIO{gpio}")
+    return led
 
 
 _last_motion = 0.0
@@ -202,13 +269,16 @@ def page(title, body, refresh=False):
 
 SHUTDOWN_PAGE = """<div class="status"><strong>Shutting down...</strong><br>
 A running display refresh is finished first. Disconnect the power only once
-the green LED is off.</div>"""
+the green LED is off. If the toggle switch is on, the camera may start again
+right away: use the switch to keep it off.</div>"""
 
 
-def shutdown(camera, queue):
+def shutdown(source, camera, queue, led):
     """Power off once the camera and the display are idle (cutting power during a
     refresh can leave the e-paper in a bad state). Waiting requests are dropped."""
-    print("Web: shutdown requested")
+    print(f"{source}: shutdown requested")
+    if led:
+        led.stop()
     with queue.cond:
         queue.pending = None
     deadline = time.time() + 120
@@ -309,7 +379,8 @@ class Handler(BaseHTTPRequestHandler):
         elif parts == ["upload"]:
             self.upload()
         elif parts == ["shutdown"]:
-            threading.Thread(target=shutdown, args=(camera, queue), daemon=True).start()
+            threading.Thread(target=shutdown, args=("Web", camera, queue, self.app["led"]),
+                             daemon=True).start()
             self.send_html(page("Shutting down", SHUTDOWN_PAGE))
             return
         else:
@@ -440,9 +511,23 @@ def main():
     queue = DisplayQueue(config, store, display)
     queue.start()
     camera = Camera(config, store, queue)
-    devices = setup_triggers(config, camera)  # noqa: F841 (keeps the pins open)
+    led = setup_led(config, camera, queue)
 
-    Handler.app = {"store": store, "display": display, "queue": queue, "camera": camera}
+    def button_shutdown():
+        threading.Thread(target=shutdown, args=("Button", camera, queue, led),
+                         daemon=True).start()
+    devices = setup_triggers(config, camera, button_shutdown)  # noqa: F841 (keeps the pins open)
+
+    def stop(signum, frame):
+        # The pin keeps its level after the process ends, so switch the LED off
+        # explicitly; otherwise it stays on after a shutdown.
+        if led:
+            led.stop()
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stop)
+
+    Handler.app = {"store": store, "display": display, "queue": queue, "camera": camera,
+                   "led": led}
     port = config["web"].getint("port")
     server = ThreadingHTTPServer(("", port), Handler)
     print(f"Web interface on port {port}")

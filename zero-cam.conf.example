@@ -43,10 +43,17 @@
 # GPIO numbers (BCM). Leave empty to turn off.
 # Button between GPIO26 (pin 37) and GND (pin 39)
 # button_gpio = 26
+# hold the button this many seconds to shut the Pi down, 0 = off
+# button_hold_seconds = 5
 # PIR motion sensor output, e.g. GPIO16 (pin 36)
 # motion_gpio =
 # minutes between automatic photos, 0 = off
 # interval_minutes = 0
+
+[led]
+# Ready LED, GPIO number (BCM). LED + 330 ohm resistor between GPIO21 (pin 40)
+# and GND (pin 39). Empty = off.
+# gpio = 21
 
 [web]
 # port = 8080
